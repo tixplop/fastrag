@@ -59,7 +59,7 @@ fn req024_ac6_argument_inconnu() {
         .unwrap();
     assert_eq!(sortie.status.code(), Some(2));
     assert!(texte(&sortie.stderr)
-        .contains("Usage : fastrag [--config <fichier>] | fastrag update | fastrag --version"));
+        .contains("Usage : fastrag [--config <fichier>] [--dossier <chemin>]... [--port <n>] [--donnees <chemin>] | fastrag update | fastrag --version"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

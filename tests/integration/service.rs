@@ -169,3 +169,93 @@ async fn req009_reindexation_complete_retraite_aussi_les_notes_inchangees() {
     assert_eq!(idx.synchroniser().await.unwrap().inchangees, 2);
     assert_eq!(mock.textes_recus().len(), 2);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn req025_ac1_options_port_dossier_donnees_sur_le_binaire() {
+    let mock = MockProvider::demarrer().await;
+    let notes = dossier_test("opt_notes");
+    std::fs::write(notes.join("a.md"), "# A\n\nbonjour le monde").unwrap();
+    let donnees = dossier_test("opt_donnees").join("index");
+    let home = dossier_test("opt_home");
+    let conf = home.join("c.toml");
+    std::fs::write(
+        &conf,
+        format!("[embedding]\nurl = {:?}\nmodele = \"m\"\n", mock.url),
+    )
+    .unwrap();
+    let port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let mut enfant = Command::new(env!("CARGO_BIN_EXE_fastrag"))
+        .args(["--port", &port.to_string(), "--config"])
+        .arg(&conf)
+        .arg("--dossier")
+        .arg(&notes)
+        .arg("--donnees")
+        .arg(&donnees)
+        .env("HOME", &home)
+        .current_dir(&home)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ligne = String::new();
+    BufReader::new(enfant.stdout.as_mut().unwrap())
+        .read_line(&mut ligne)
+        .unwrap();
+    let mut garde = GardeEnfant::new(enfant);
+    assert_eq!(
+        ligne.trim(),
+        format!("Service prêt sur http://127.0.0.1:{port}")
+    );
+    let url = format!("http://127.0.0.1:{port}/status");
+    for _ in 0..500 {
+        let e: serde_json::Value = reqwest::get(&url).await.unwrap().json().await.unwrap();
+        if e["notes"] == 1 && e["en_cours"] == false {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let e: serde_json::Value = reqwest::get(&url).await.unwrap().json().await.unwrap();
+    assert_eq!(e["notes"], 1);
+    assert!(donnees.is_dir());
+    assert!(std::fs::read_dir(&donnees).unwrap().next().is_some());
+    garde.kill().unwrap();
+    garde.wait().unwrap();
+}
+
+#[test]
+fn req025_ac6_options_invalides() {
+    const USAGE: &str = "Usage : fastrag [--config <fichier>] [--dossier <chemin>]... [--port <n>] [--donnees <chemin>] | fastrag update | fastrag --version";
+    let home = dossier_test("opt_invalide");
+    let cas: [(&[&str], Option<&str>); 6] = [
+        (&["--port"], None),
+        (&["--dossier"], None),
+        (&["--inconnue", "x"], None),
+        (
+            &["--port", "abc"],
+            Some("Valeur invalide pour --port : abc"),
+        ),
+        (
+            &["--port", "70000"],
+            Some("Valeur invalide pour --port : 70000"),
+        ),
+        (&["--dossier", "/x", "--donnees"], None),
+    ];
+    for (args, message) in cas {
+        let sortie = Command::new(env!("CARGO_BIN_EXE_fastrag"))
+            .args(args)
+            .env("HOME", &home)
+            .current_dir(&home)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&sortie.stderr);
+        assert_eq!(sortie.status.code(), Some(2), "{args:?} : {err}");
+        assert!(err.contains(USAGE), "{args:?} : {err}");
+        if let Some(m) = message {
+            assert!(err.contains(m), "{args:?} : {err}");
+        }
+        assert!(sortie.stdout.is_empty(), "{args:?}");
+    }
+}

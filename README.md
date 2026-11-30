@@ -36,6 +36,23 @@ Le reranker facultatif (`[reranker]`, `actif = true`) utilise une route `/rerank
 
 Changer de modèle recalcule l'index automatiquement ; l'ancien index reste utilisé jusqu'à la fin.
 
+### Options et fichier local
+
+Trois options de la ligne de commande remplacent les champs de la configuration :
+
+- `--dossier <chemin>` (répétable) remplace la liste `dossiers` ;
+- `--port <n>` remplace `port` ;
+- `--donnees <chemin>` remplace `dossier_donnees`.
+
+Un fichier `.fastrag/config.toml` (même format que le fichier global) est cherché dans le dossier courant, puis dans chaque dossier parent : le premier trouvé s'applique. Il remplace le fichier global champ par champ (`[embedding]` avec le seul `modele` ne change que le modèle). Ses chemins relatifs partent du dossier qui contient `.fastrag/` :
+
+```toml
+dossiers = ["."]
+dossier_donnees = ".fastrag/index"
+```
+
+Priorité, du plus faible au plus fort : valeurs par défaut, fichier global (ou `--config`), fichier local, ligne de commande. `fastrag update` et `fastrag --version` ne lisent aucun fichier.
+
 ## Lancement
 
 ```sh

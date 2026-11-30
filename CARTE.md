@@ -5,8 +5,8 @@ Format : `chemin` — rôle (REQ).
 
 - `Cargo.toml` — crate lib + bin `fastrag`, binaire de test `integration`.
 - `src/lib.rs` — racine de la bibliothèque.
-- `src/main.rs` — binaire mince : lit `--config <fichier>`, charge la configuration (REQ-001), journaux `tracing` sur stderr, lance `service::demarrer` et ne s'arrête plus seul (REQ-019).
-- `src/config.rs` — configuration TOML, valeurs par défaut, erreur nommant fichier et champ (REQ-001 AC-1, AC-2) ; `reessai_secondes` (30 par défaut).
+- `src/main.rs` — binaire mince : lit `--config`, `--dossier`, `--port`, `--donnees` à la main (REQ-025), assemble la configuration (REQ-001), journaux `tracing` sur stderr, lance `service::demarrer` et ne s'arrête plus seul (REQ-019).
+- `src/config.rs` — configuration TOML, valeurs par défaut, erreur nommant fichier et champ (REQ-001 AC-1, AC-2) ; `reessai_secondes` (30 par défaut) ; `Config::assembler` : fichier global + `.fastrag/config.toml` local (cherché vers les parents) + `Options` de la ligne de commande (REQ-025).
 - `.config/nextest.toml` — timeouts (10 s unitaire, 60 s intégration), groupe `serie` (tests nommés `serie_*`).
 - Lint (commande `lint` du plan) : clippy, rustfmt, puis détecteur de duplication `jscpd` (outil de développement via npx, blocs de 10 lignes ou plus sur `src`, `tests.rs` ignorés).
 - `tests/integration/main.rs` — binaire unique d'intégration, un module par thème.
@@ -34,7 +34,7 @@ Format : `chemin` — rôle (REQ).
 - `src/service.rs` — `demarrer` : verrou, index, tâche d'indexation unique (rattrapage au démarrage, réindexation complète), serveur sur `127.0.0.1` ; `Service::chercher/etat/reindexer`, `ServiceEnCours` (REQ-009, REQ-017, REQ-019).
 - `src/api.rs` — routeur axum `POST /search`, `POST /reindex`, `GET /status`, erreurs 400 JSON `{error, field}` ; `lire_entree` (REQ-016).
 - `src/status.rs` — aussi `EtatIndex` (réponse d'état) et `rfc3339` (REQ-017).
-- `tests/integration/api.rs` — API en processus (REQ-009, REQ-016, REQ-017, REQ-019 AC-1/2) ; `tests/integration/service.rs` — binaire : second lancement, clé témoin (REQ-019 AC-3, REQ-001 AC-3), réindexation complète.
+- `tests/integration/api.rs` — API en processus (REQ-009, REQ-016, REQ-017, REQ-019 AC-1/2) ; `tests/integration/service.rs` — binaire : second lancement, clé témoin (REQ-019 AC-3, REQ-001 AC-3), options de la ligne de commande (REQ-025), réindexation complète.
 - `tests/integration/perf.rs` — 10 000 notes, binaire réel : VmRSS < 300 Mo et recherche < 200 ms (REQ-020 AC-1, AC-2) ; le provider simulé accepte une dimension (`demarrer_dim`). Index par groupes de 200 notes (`src/index/mod.rs`), `vec_distance_cosine` (sqlite-vec) et pages de 16 Ko (`src/store/mod.rs`), parcours des vecteurs d'abord (`src/store/query.rs`).
 - `src/mcp.rs` — serveur MCP `rmcp` (Streamable HTTP) monté sur `/mcp` par `service::demarrer` : outils `search` et `status` qui appellent `Service::chercher/etat`, erreur d'entrée = `invalid_params` avec le message de l'API (REQ-018). Test : `tests/integration/mcp.rs`.
 - `README.md`, `config.example.toml` — installation, configuration commentée, API, MCP, WSL.

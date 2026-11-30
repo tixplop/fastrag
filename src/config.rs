@@ -82,6 +82,62 @@ impl Default for Config {
     }
 }
 
+/// Options de la ligne de commande (REQ-025) ; elles l'emportent sur les fichiers.
+#[derive(Debug, Default, Clone)]
+pub struct Options {
+    pub dossiers: Vec<PathBuf>,
+    pub port: Option<u16>,
+    pub donnees: Option<PathBuf>,
+}
+
+/// Lit un fichier ; `None` si absent et non explicite.
+fn lire(fichier: &Path, explicite: bool) -> Result<Option<String>, ErreurConfig> {
+    match std::fs::read_to_string(fichier) {
+        Ok(t) => Ok(Some(t)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !explicite => Ok(None),
+        Err(e) => Err(ErreurConfig {
+            fichier: fichier.to_path_buf(),
+            detail: format!("fichier illisible ({e})"),
+        }),
+    }
+}
+
+/// Lit un fichier seul en `Config` (pour que l'erreur nomme ce fichier), puis rend sa table.
+fn table_validee(texte: &str, fichier: &Path) -> Result<toml::Table, ErreurConfig> {
+    Config::depuis_texte(texte, fichier)?;
+    toml::from_str(texte).map_err(|e| ErreurConfig {
+        fichier: fichier.to_path_buf(),
+        detail: e.to_string(),
+    })
+}
+
+/// Joint au dossier `racine` les chemins relatifs `dossiers` et `dossier_donnees`.
+fn absolutiser(table: &mut toml::Table, racine: &Path) {
+    let joindre = |v: &mut toml::Value| {
+        if let toml::Value::String(s) = v {
+            *s = racine.join(&*s).display().to_string();
+        }
+    };
+    if let Some(toml::Value::Array(liste)) = table.get_mut("dossiers") {
+        liste.iter_mut().for_each(joindre);
+    }
+    if let Some(v) = table.get_mut("dossier_donnees") {
+        joindre(v);
+    }
+}
+
+/// Fusion champ par champ ; les tables sont fusionnées, les autres valeurs remplacées.
+fn fusionner(base: &mut toml::Table, par_dessus: toml::Table) {
+    for (cle, valeur) in par_dessus {
+        match (base.get_mut(&cle), valeur) {
+            (Some(toml::Value::Table(b)), toml::Value::Table(v)) => fusionner(b, v),
+            (_, v) => {
+                base.insert(cle, v);
+            }
+        }
+    }
+}
+
 /// Erreur de configuration : nomme toujours le fichier, et le champ quand il est connu.
 #[derive(Debug)]
 pub struct ErreurConfig {
@@ -115,19 +171,54 @@ impl Config {
             Some(p) => (p.to_path_buf(), true),
             None => (Self::chemin_par_defaut(), false),
         };
-        let texte = match std::fs::read_to_string(&fichier) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !explicite => {
-                return Ok(Config::default())
-            }
-            Err(e) => {
-                return Err(ErreurConfig {
-                    fichier,
-                    detail: format!("fichier illisible ({e})"),
-                })
-            }
+        let Some(texte) = lire(&fichier, explicite)? else {
+            return Ok(Config::default());
         };
         Self::depuis_texte(&texte, &fichier)
+    }
+
+    /// Assemble la configuration : valeurs par défaut, fichier global (ou `--config`), fichier
+    /// local `.fastrag/config.toml` (cherché depuis `depart` puis ses parents), options (REQ-025).
+    pub fn assembler(
+        global: Option<&Path>,
+        depart: &Path,
+        options: Options,
+    ) -> Result<Config, ErreurConfig> {
+        let (fichier, explicite) = match global {
+            Some(p) => (p.to_path_buf(), true),
+            None => (Self::chemin_par_defaut(), false),
+        };
+        let mut table = match lire(&fichier, explicite)? {
+            Some(t) => table_validee(&t, &fichier)?,
+            None => toml::Table::new(),
+        };
+        if let Some(local) = depart
+            .ancestors()
+            .map(|d| d.join(".fastrag/config.toml"))
+            .find(|f| f.is_file())
+        {
+            let texte = lire(&local, true)?.unwrap_or_default();
+            let mut locale = table_validee(&texte, &local)?;
+            let racine = local.parent().and_then(Path::parent).unwrap_or(depart);
+            absolutiser(&mut locale, racine);
+            fusionner(&mut table, locale);
+        }
+        let mut config: Config = table
+            .try_into()
+            .map_err(|e: toml::de::Error| ErreurConfig {
+                fichier,
+                detail: e.to_string(),
+            })?;
+        if !options.dossiers.is_empty() {
+            config.dossiers = options.dossiers;
+        }
+        if let Some(p) = options.port {
+            config.port = p;
+        }
+        if let Some(d) = options.donnees {
+            config.dossier_donnees = d;
+        }
+        Ok(config)
     }
 
     pub fn depuis_texte(texte: &str, fichier: &Path) -> Result<Config, ErreurConfig> {
@@ -238,5 +329,109 @@ modele = "m2"
         assert_eq!(c.port, 7878);
         assert_eq!(c.dossiers.len(), 2);
         assert_eq!(c.embedding.modele, "bge-m3");
+    }
+
+    fn ecrire(d: &Path, rel: &str, texte: &str) -> PathBuf {
+        let f = d.join(rel);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(&f, texte).unwrap();
+        f
+    }
+
+    #[test]
+    fn req025_ac1_options_remplacent_les_champs() {
+        let d = tmp("opts");
+        let g = ecrire(
+            &d,
+            "g.toml",
+            "dossiers = [\"/g\"]\nport = 1\nreessai_secondes = 9\n",
+        );
+        let o = Options {
+            dossiers: vec!["/x".into(), "/y".into()],
+            port: Some(4242),
+            donnees: Some("/donnees".into()),
+        };
+        let c = Config::assembler(Some(&g), &d, o).unwrap();
+        assert_eq!(c.dossiers, vec![PathBuf::from("/x"), PathBuf::from("/y")]);
+        assert_eq!(c.port, 4242);
+        assert_eq!(c.dossier_donnees, PathBuf::from("/donnees"));
+        assert_eq!(c.reessai_secondes, 9);
+        let c = Config::assembler(Some(&g), &d, Options::default()).unwrap();
+        assert_eq!(c.dossiers, vec![PathBuf::from("/g")]);
+        assert_eq!(c.port, 1);
+    }
+
+    #[test]
+    fn req025_ac2_local_remplace_champ_par_champ_dans_un_parent() {
+        let d = tmp("local");
+        let g = ecrire(
+            &d,
+            "g.toml",
+            "dossiers = [\"/g\"]\nport = 1\n[embedding]\nurl = \"http://g\"\nmodele = \"mg\"\n",
+        );
+        ecrire(
+            &d,
+            "proj/.fastrag/config.toml",
+            "[embedding]\nmodele = \"ml\"\n",
+        );
+        let sous = d.join("proj/a/b");
+        std::fs::create_dir_all(&sous).unwrap();
+        let c = Config::assembler(Some(&g), &sous, Options::default()).unwrap();
+        assert_eq!(c.embedding.modele, "ml");
+        assert_eq!(c.embedding.url, "http://g");
+        assert_eq!(c.port, 1);
+        assert_eq!(c.dossiers, vec![PathBuf::from("/g")]);
+        ecrire(&d, "proj/.fastrag/config.toml", "dossiers = [\"/l\"]\n");
+        let c = Config::assembler(Some(&g), &sous, Options::default()).unwrap();
+        assert_eq!(c.dossiers, vec![PathBuf::from("/l")]);
+        assert_eq!(c.embedding.modele, "mg");
+    }
+
+    #[test]
+    fn req025_ac3_chemins_relatifs_du_local_partent_du_dossier_de_fastrag() {
+        let d = tmp("relatif");
+        let g = ecrire(&d, "g.toml", "");
+        ecrire(
+            &d,
+            "proj/.fastrag/config.toml",
+            "dossiers = [\".\", \"/abs\"]\ndossier_donnees = \".fastrag/index\"\n",
+        );
+        let sous = d.join("proj/sous");
+        std::fs::create_dir_all(&sous).unwrap();
+        let c = Config::assembler(Some(&g), &sous, Options::default()).unwrap();
+        assert_eq!(c.dossiers, vec![d.join("proj/."), PathBuf::from("/abs")]);
+        assert_eq!(c.dossier_donnees, d.join("proj/.fastrag/index"));
+    }
+
+    #[test]
+    fn req025_ac4_priorite_options_local_global() {
+        let d = tmp("priorite");
+        let g = ecrire(&d, "g.toml", "port = 1\nreessai_secondes = 5\n");
+        ecrire(&d, ".fastrag/config.toml", "port = 2\n");
+        let c = Config::assembler(Some(&g), &d, Options::default()).unwrap();
+        assert_eq!((c.port, c.reessai_secondes), (2, 5));
+        let o = Options {
+            port: Some(3),
+            ..Options::default()
+        };
+        assert_eq!(Config::assembler(Some(&g), &d, o).unwrap().port, 3);
+    }
+
+    #[test]
+    fn req025_ac5_local_invalide_nomme_fichier_et_champ() {
+        let d = tmp("local_invalide");
+        let g = ecrire(&d, "g.toml", "");
+        for (texte, champ) in [
+            ("port = \"x\"\n", "port"),
+            ("portt = 1\n", "portt"),
+            ("port = = 1\n", "port"),
+        ] {
+            let f = ecrire(&d, ".fastrag/config.toml", texte);
+            let msg = Config::assembler(Some(&g), &d, Options::default())
+                .unwrap_err()
+                .to_string();
+            assert!(msg.contains(&f.display().to_string()), "{msg}");
+            assert!(msg.contains(champ), "{msg}");
+        }
     }
 }
