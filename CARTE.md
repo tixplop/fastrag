@@ -8,6 +8,7 @@ Format : `chemin` — rôle (REQ).
 - `src/main.rs` — binaire mince : lit `--config <fichier>`, charge la configuration (REQ-001), journaux `tracing` sur stderr, lance `service::demarrer` et ne s'arrête plus seul (REQ-019).
 - `src/config.rs` — configuration TOML, valeurs par défaut, erreur nommant fichier et champ (REQ-001 AC-1, AC-2) ; `reessai_secondes` (30 par défaut).
 - `.config/nextest.toml` — timeouts (10 s unitaire, 60 s intégration), groupe `serie` (tests nommés `serie_*`).
+- Lint (commande `lint` du plan) : clippy, rustfmt, puis détecteur de duplication `jscpd` (outil de développement via npx, blocs de 10 lignes ou plus sur `src`, `tests.rs` ignorés).
 - `tests/integration/main.rs` — binaire unique d'intégration, un module par thème.
 - `tests/integration/common/mod.rs` — aide commune (dossier de test sous `TMPDIR`).
 - `tests/integration/socle.rs` — test de socle.
